@@ -19,13 +19,8 @@ setHasher(hashtreeHasher);
 // Running this file allows us to keep a static export strategy while NOT requiring users to
 // set LODESTAR_PRESET manually every time.
 
-// IMPORTANT: only import Lodestar code here which does not import any other Lodestar libraries
-import {PresetName, presetFromJson, setActivePreset} from "@lodestar/params/setPreset";
-import {readFile} from "../utils/file.js";
-
 const network = valueOfArg("network");
 const preset = valueOfArg("preset");
-const presetFile = valueOfArg("presetFile");
 
 // Apply preset flag if present
 if (preset) {
@@ -41,17 +36,9 @@ else if (process.env.LODESTAR_PRESET) {
 else if (network) {
   if (network === "dev") {
     process.env.LODESTAR_PRESET = "minimal";
-    // the kzg library has hardcoded the mainnet value, do not use presets
-    setActivePreset(PresetName.minimal, {FIELD_ELEMENTS_PER_BLOB: 4096});
   } else if (network === "gnosis" || network === "chiado") {
     process.env.LODESTAR_PRESET = "gnosis";
   }
-}
-
-if (presetFile) {
-  // Override the active preset with custom values from file
-  // Do not modify the preset to use as a base by passing null
-  setActivePreset(null, presetFromJson(readFile(presetFile) ?? {}));
 }
 
 /**
