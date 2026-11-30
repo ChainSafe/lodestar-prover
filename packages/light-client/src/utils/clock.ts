@@ -2,13 +2,8 @@ import {ChainForkConfig} from "@lodestar/config";
 import {EPOCHS_PER_SYNC_COMMITTEE_PERIOD, ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {Epoch, Slot, SyncPeriod} from "@lodestar/types";
 
-/**
- * Subset of the fork config the clock needs. `getSlotDurationMs` only exists in Lodestar releases with
- * fork-aware slot timing, older releases have a single slot duration for all forks.
- */
-export type SlotClockConfig = Pick<ChainForkConfig, "SLOT_DURATION_MS"> & {
+export type SlotClockConfig = Pick<ChainForkConfig, "SLOT_DURATION_MS" | "getSlotDurationMs"> & {
   forksAscendingEpochOrder: {name: ForkName; epoch: Epoch}[];
-  getSlotDurationMs?: (fork: ForkName) => number;
 };
 
 /** Slot durations with their activation slots, one entry per scheduled fork */
@@ -16,7 +11,7 @@ function getSlotDurations(config: SlotClockConfig): [Slot, number][] {
   const durations: [Slot, number][] = [];
   for (const fork of config.forksAscendingEpochOrder) {
     if (fork.epoch === Infinity) continue;
-    durations.push([fork.epoch * SLOTS_PER_EPOCH, config.getSlotDurationMs?.(fork.name) ?? config.SLOT_DURATION_MS]);
+    durations.push([fork.epoch * SLOTS_PER_EPOCH, config.getSlotDurationMs(fork.name)]);
   }
   return durations;
 }
