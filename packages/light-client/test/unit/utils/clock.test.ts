@@ -17,6 +17,7 @@ describe("utils / clock", () => {
   const singleEra: SlotClockConfig = {
     SLOT_DURATION_MS: 12000,
     forksAscendingEpochOrder: [{name: ForkName.phase0, epoch: 0}],
+    getSlotDurationMs: () => 12000,
   };
 
   // slot duration changes from 12s to 10s at the start of epoch 1
