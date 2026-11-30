@@ -8,6 +8,7 @@ minimumReleaseAge: 2880
 minimumReleaseAgeExclude:
   - "@vekexasia/bigint-buffer2"
   - "@chainsafe/*"
+  - "@lodestar/*"
   - "@libp2p/*"
   - "libp2p"
 
