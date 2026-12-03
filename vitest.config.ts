@@ -1,5 +1,6 @@
 import path from "node:path";
 import {TestUserConfig, defineConfig} from "vitest/config";
+import {browserTestProject} from "./configs/vitest.config.browser.js";
 import {e2eMainnetProject, e2eMinimalProject} from "./configs/vitest.config.e2e.js";
 import {specProjectMainnet, specProjectMinimal} from "./configs/vitest.config.spec.js";
 import {typesTestProject} from "./configs/vitest.config.types.js";
@@ -47,6 +48,10 @@ export default defineConfig({
       },
       {
         extends: true,
+        ...browserTestProject,
+      },
+      {
+        extends: true,
         ...e2eMinimalProject,
       },
       {
@@ -69,6 +74,7 @@ export default defineConfig({
     exclude: [
       "**/spec-tests/**",
       "**/spec-tests-bls/**",
+      "**/*.browser.test.ts",
       "**/node_modules/**",
       "**/dist/**",
       "**/cypress/**",
