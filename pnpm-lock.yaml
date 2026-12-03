@@ -148,6 +148,9 @@ importers:
       '@lodestar/params':
         specifier: ^2.0.0
         version: 2.0.0
+      '@lodestar/state-transition':
+        specifier: ^2.0.0
+        version: 2.0.0
       '@lodestar/types':
         specifier: ^2.0.0
         version: 2.0.0
@@ -164,9 +167,6 @@ importers:
       '@fastify/cors':
         specifier: ^10.0.1
         version: 10.1.0
-      '@lodestar/state-transition':
-        specifier: ^2.0.0
-        version: 2.0.0
       '@types/qs':
         specifier: ^6.9.7
         version: 6.15.0

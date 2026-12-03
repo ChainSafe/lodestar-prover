@@ -4,6 +4,7 @@ const __dirname = new URL(".", import.meta.url).pathname;
 const polyfillsDir = path.join(__dirname, "../polyfills");
 
 const emptyModulePath = path.join(__dirname, "../polyfills/emptyModule.js");
+const nativeBlstPolyfillPath = path.join(__dirname, "../../../packages/light-client/polyfills/nativeBlst.js");
 
 export function blsBrowserPlugin(): Plugin {
   return {
@@ -20,6 +21,7 @@ export function blsBrowserPlugin(): Plugin {
             // This is just used to generate `privateKey` which is not used in the browser.
             "@chainsafe/bls-keygen": path.join(polyfillsDir, "bls-keygen.js"),
             "@chainsafe/blst": emptyModulePath,
+            "@lodestar/native/blst": nativeBlstPolyfillPath,
             "@chainsafe/bls-hd-key": emptyModulePath,
             crypto: emptyModulePath,
             "node:crypto": emptyModulePath,
