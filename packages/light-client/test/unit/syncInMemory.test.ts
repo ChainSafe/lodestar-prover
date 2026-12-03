@@ -1,4 +1,4 @@
-import {beforeAll, describe, expect, it, vi} from "vitest";
+import {beforeAll, describe, expect, it} from "vitest";
 import bls from "@chainsafe/bls";
 import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
@@ -23,9 +23,6 @@ function getSyncCommittee(
 }
 
 describe("syncInMemory", () => {
-  // In browser test this process is taking more time than default 3000ms
-  vi.setConfig({testTimeout: 30000, hookTimeout: 30000});
-
   // Fixed params
   const genValiRoot = Buffer.alloc(32, 9);
   const config = createBeaconConfig(chainConfig, genValiRoot);
