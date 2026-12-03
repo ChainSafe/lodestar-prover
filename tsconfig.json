@@ -4,7 +4,6 @@
     "rootDir": "${configDir}",
     "paths": {
       "@lodestar/light-client": ["./packages/light-client/src/index.ts"],
-      "@lodestar/light-client/spec": ["./packages/light-client/src/spec/index.ts"],
       "@lodestar/light-client/transport": ["./packages/light-client/src/transport/index.ts"],
       "@lodestar/light-client/utils": ["./packages/light-client/src/utils/index.ts"],
       "@lodestar/light-client/validation": ["./packages/light-client/src/validation.ts"]

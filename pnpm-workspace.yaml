@@ -8,6 +8,7 @@ minimumReleaseAge: 2880
 minimumReleaseAgeExclude:
   - "@vekexasia/bigint-buffer2"
   - "@chainsafe/*"
+  - "@lodestar/*"
   - "@libp2p/*"
   - "libp2p"
 
@@ -20,7 +21,10 @@ catalog:
   "@vitest/coverage-v8": "^4.0.7"
 
 overrides:
-  "@lodestar/state-transition>@chainsafe/lodestar-z": "1.0.0"
+  dns-over-http-resolver": "^2.1.1"
+  loupe": "^2.3.6"
+  nan": "^2.19.0"
+  elliptic: ">=6.6.1"
 
 onlyBuiltDependencies:
   - "@parcel/watcher"

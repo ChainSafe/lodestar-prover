@@ -4,7 +4,7 @@ import {ApiClient, ApiResponse, HttpStatusCode, routes} from "@lodestar/api";
 import {Logger} from "@lodestar/logger";
 import {ForkName} from "@lodestar/params";
 import {ExecutionPayload, SignedBeaconBlock, capella} from "@lodestar/types";
-import {hash, toHexString} from "@lodestar/utils";
+import {hash, toHex} from "@lodestar/utils";
 import {MAX_PAYLOAD_HISTORY} from "../../../src/constants.js";
 import {PayloadStore} from "../../../src/proof_provider/payload_store.js";
 
@@ -132,7 +132,7 @@ describe("proof_provider/payload_store", () => {
       store.set(payload1, slotNumber, false);
       const nonExistingBlockHash = createHash("non-existing-block-hash");
 
-      await expect(store.get(toHexString(nonExistingBlockHash))).resolves.toBeUndefined();
+      await expect(store.get(toHex(nonExistingBlockHash))).resolves.toBeUndefined();
     });
 
     describe("block hash as blockId", () => {
@@ -140,7 +140,7 @@ describe("proof_provider/payload_store", () => {
         const payload1 = buildPayload({blockNumber: 10});
         store.set(payload1, slotNumber, false);
 
-        await expect(store.get(toHexString(payload1.blockHash))).resolves.toEqual(payload1);
+        await expect(store.get(toHex(payload1.blockHash))).resolves.toEqual(payload1);
       });
     });
 
@@ -215,7 +215,7 @@ describe("proof_provider/payload_store", () => {
       store.set(payload1, slotNumber, false);
 
       // Unfinalized blocks are not indexed by block hash
-      await expect(store.get(toHexString(payload1.blockHash))).resolves.toEqual(payload1);
+      await expect(store.get(toHex(payload1.blockHash))).resolves.toEqual(payload1);
       expect(store.finalized).toEqual(undefined);
     });
 

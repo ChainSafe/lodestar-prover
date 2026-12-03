@@ -23,10 +23,6 @@ export default defineConfig({
         replacement: path.join(import.meta.dirname, "packages/light-client/src/index.ts"),
       },
       {
-        find: /^@lodestar\/light-client\/spec$/,
-        replacement: path.join(import.meta.dirname, "packages/light-client/src/spec/index.ts"),
-      },
-      {
         find: /^@lodestar\/light-client\/transport$/,
         replacement: path.join(import.meta.dirname, "packages/light-client/src/transport/index.ts"),
       },

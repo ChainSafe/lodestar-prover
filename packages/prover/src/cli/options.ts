@@ -6,7 +6,6 @@ import {YargsError} from "../utils/errors.js";
 export type GlobalArgs = {
   network?: string;
   logLevel: string;
-  presetFile?: string;
   preset: string;
   paramsFile?: string;
 };
@@ -44,12 +43,6 @@ export const globalOptions: CliCommandOptions<GlobalArgs> = {
     hidden: true,
     type: "string",
     default: ACTIVE_PRESET,
-  },
-
-  presetFile: {
-    hidden: true,
-    description: "Preset configuration file to override the active preset with custom values",
-    type: "string",
   },
 };
 
