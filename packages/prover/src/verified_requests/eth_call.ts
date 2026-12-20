@@ -33,7 +33,6 @@ export const eth_call: ELVerifiedRequestHandler<ELApiParams["eth_call"], ELApiRe
     const result = await executeVMCall({
       vm: vmWithState,
       tx,
-      rpc,
       executionPayload,
       network: proofProvider.network,
     });

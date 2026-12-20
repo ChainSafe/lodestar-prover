@@ -32,7 +32,6 @@ export const eth_estimateGas: ELVerifiedRequestHandler<
     const result = await executeVMTx({
       vm: vmWithState,
       tx,
-      rpc,
       executionPayload,
       network: proofProvider.network,
     });
