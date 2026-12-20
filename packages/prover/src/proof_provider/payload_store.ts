@@ -1,9 +1,10 @@
 import {ApiClient} from "@lodestar/api";
+import {ChainForkConfig} from "@lodestar/config";
 import {ForkName} from "@lodestar/params";
 import {ExecutionPayload, LightClientHeader} from "@lodestar/types";
-import {Logger} from "@lodestar/utils";
+import {Logger, fromHex, toHex} from "@lodestar/utils";
 import {MAX_PAYLOAD_HISTORY} from "../constants.js";
-import {fetchBlock, getExecutionPayloadForBlockNumber} from "../utils/consensus.js";
+import {fetchVerifiedBlock, getBeaconBlockRoot, getExecutionPayloadForBlockNumber} from "../utils/consensus.js";
 import {bufferToHex, hexToNumber} from "../utils/conversion.js";
 import {OrderedMap} from "./ordered_map.js";
 
@@ -11,6 +12,8 @@ type BlockELRoot = string;
 type BlockELRootAndSlot = {
   blockELRoot: BlockELRoot;
   slot: number;
+  /** Root of the beacon block, used to fetch verified ancestors */
+  blockRoot?: string;
 };
 type BlockCLRoot = string;
 
@@ -33,7 +36,7 @@ export class PayloadStore {
 
   private latestBlockRoot: BlockELRoot | null = null;
 
-  constructor(private opts: {api: ApiClient; logger: Logger}) {}
+  constructor(private opts: {api: ApiClient; config: ChainForkConfig; logger: Logger}) {}
 
   get finalized(): ExecutionPayload | undefined {
     const maxBlockNumberForFinalized = this.finalizedRoots.max;
@@ -98,13 +101,18 @@ export class PayloadStore {
 
     let blockELRoot = this.finalizedRoots.get(blockNumber);
     // check if we have payload cached locally else fetch from api
-    if (!blockELRoot) {
+    if (!blockELRoot || !this.payloads.has(blockELRoot.blockELRoot)) {
       const finalizedMaxRoot = this.finalizedRoots.get(maxBlockNumberForFinalized);
-      const slot = finalizedMaxRoot?.slot;
-      if (slot !== undefined) {
-        const payloads = await getExecutionPayloadForBlockNumber(this.opts.api, slot, blockNumber);
-        for (const [slot, payload] of payloads.entries()) {
-          this.set(payload, slot, true);
+      if (finalizedMaxRoot?.blockRoot !== undefined) {
+        // Only ancestors of a verified finalized block are fetched, by parent root
+        const blocks = await getExecutionPayloadForBlockNumber({
+          api: this.opts.api,
+          config: this.opts.config,
+          blockRoot: fromHex(finalizedMaxRoot.blockRoot),
+          blockNumber,
+        });
+        for (const {blockRoot, block} of blocks) {
+          this.set(block.message.body.executionPayload, block.message.slot, true, toHex(blockRoot));
         }
       }
     }
@@ -117,7 +125,10 @@ export class PayloadStore {
     return undefined;
   }
 
-  set(payload: ExecutionPayload, slot: number, finalized: boolean): void {
+  /**
+   * Store a payload, it must be verified against the light client by the caller
+   */
+  set(payload: ExecutionPayload, slot: number, finalized: boolean, blockRoot?: string): void {
     const blockELRoot = bufferToHex(payload.blockHash);
     this.payloads.set(blockELRoot, payload);
 
@@ -131,7 +142,7 @@ export class PayloadStore {
     }
 
     if (finalized) {
-      this.finalizedRoots.set(payload.blockNumber, {blockELRoot, slot});
+      this.finalizedRoots.set(payload.blockNumber, {blockELRoot, slot, blockRoot});
     }
   }
 
@@ -140,12 +151,13 @@ export class PayloadStore {
     const blockNumber = header.execution.blockNumber;
     const blockELRoot = bufferToHex(header.execution.blockHash);
     const blockCLRoot = bufferToHex(header.beacon.stateRoot);
+    const blockRoot = getBeaconBlockRoot(header);
     const existingELRoot = this.unfinalizedRoots.get(blockCLRoot);
 
     // ==== Finalized blocks ====
     // if the block is finalized, we need to update the finalizedRoots map
     if (finalized) {
-      this.finalizedRoots.set(blockNumber, {blockELRoot, slot: blockSlot});
+      this.finalizedRoots.set(blockNumber, {blockELRoot, slot: blockSlot, blockRoot: toHex(blockRoot)});
 
       // If the block is finalized and we already have the payload
       // We can remove it from the unfinalizedRoots map and do nothing else
@@ -155,13 +167,9 @@ export class PayloadStore {
 
       // If the block is finalized and we do not have the payload
       // We need to fetch and set the payload
-      else {
-        const block = await fetchBlock(this.opts.api, blockSlot);
-        if (block) {
-          this.payloads.set(blockELRoot, block.message.body.executionPayload);
-        } else {
-          this.opts.logger.error("Failed to fetch block", blockSlot);
-        }
+      if (!this.payloads.has(blockELRoot)) {
+        const block = await fetchVerifiedBlock(this.opts.api, this.opts.config, blockRoot);
+        this.payloads.set(blockELRoot, block.message.body.executionPayload);
       }
 
       return;
@@ -169,7 +177,7 @@ export class PayloadStore {
 
     // ==== Unfinalized blocks ====
     // We already have the payload for this block
-    if (existingELRoot && existingELRoot === blockELRoot) {
+    if (existingELRoot && existingELRoot === blockELRoot && this.payloads.has(blockELRoot)) {
       return;
     }
 
@@ -178,16 +186,12 @@ export class PayloadStore {
       this.payloads.delete(existingELRoot);
     }
 
+    // We do not have the payload for this block, we need to fetch it
+    const block = await fetchVerifiedBlock(this.opts.api, this.opts.config, blockRoot);
+    this.set(block.message.body.executionPayload, blockSlot, false);
+
     // This is unfinalized header we need to store it's root related to cl root
     this.unfinalizedRoots.set(blockCLRoot, blockELRoot);
-
-    // We do not have the payload for this block, we need to fetch it
-    const block = await fetchBlock(this.opts.api, blockSlot);
-    if (block) {
-      this.set(block.message.body.executionPayload, blockSlot, false);
-    } else {
-      this.opts.logger.error("Failed to fetch finalized block", blockSlot);
-    }
     this.prune();
   }
 

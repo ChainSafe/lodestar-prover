@@ -1,31 +1,40 @@
 import {ApiClient} from "@lodestar/api/beacon";
+import {ChainForkConfig} from "@lodestar/config";
 import {GenesisData, Lightclient} from "@lodestar/light-client";
-import {Bytes32, ExecutionPayload, capella} from "@lodestar/types";
-import {Logger} from "@lodestar/utils";
+import {Bytes32, ExecutionPayload, LightClientHeader, capella, ssz} from "@lodestar/types";
+import {Logger, byteArrayEquals, toHex} from "@lodestar/utils";
 import {MAX_PAYLOAD_HISTORY} from "../constants.js";
 import {hexToBuffer} from "./conversion.js";
 
-export async function fetchBlock(api: ApiClient, slot: number): Promise<capella.SignedBeaconBlock | undefined> {
-  const res = await api.beacon.getBlockV2({blockId: slot});
+export type VerifiedBlock = {blockRoot: Uint8Array; block: capella.SignedBeaconBlock};
 
-  if (res.ok) return res.value() as capella.SignedBeaconBlock;
-  return;
+/**
+ * Root of the beacon block a light client header was created from
+ */
+export function getBeaconBlockRoot(header: LightClientHeader): Uint8Array {
+  return ssz.phase0.BeaconBlockHeader.hashTreeRoot(header.beacon);
 }
 
-export async function fetchNearestBlock(
+/**
+ * Fetch a beacon block by root and check that the returned block hashes to that root.
+ *
+ * The beacon API is not trusted, the execution payload of a block can only be used
+ * if the block root is verified by the light client or by a verified descendant.
+ */
+export async function fetchVerifiedBlock(
   api: ApiClient,
-  slot: number,
-  direction: "up" | "down" = "down"
+  config: ChainForkConfig,
+  blockRoot: Uint8Array
 ): Promise<capella.SignedBeaconBlock> {
-  const res = await api.beacon.getBlockV2({blockId: slot});
+  const res = await api.beacon.getBlockV2({blockId: toHex(blockRoot)});
+  const block = res.value() as capella.SignedBeaconBlock;
+  const computedRoot = config.getForkTypes(block.message.slot).BeaconBlock.hashTreeRoot(block.message);
 
-  if (res.ok) return res.value() as capella.SignedBeaconBlock;
-
-  if (!res.ok && res.status === 404) {
-    return fetchNearestBlock(api, direction === "down" ? slot - 1 : slot + 1);
+  if (!byteArrayEquals(computedRoot, blockRoot)) {
+    throw new Error(`Block does not match root=${toHex(blockRoot)} slot=${block.message.slot}`);
   }
 
-  throw new Error(`Can not fetch nearest block for slot=${slot}`);
+  return block;
 }
 
 export async function getUnFinalizedRangeForPayloads(lightClient: Lightclient): Promise<{start: number; end: number}> {
@@ -39,62 +48,68 @@ export async function getUnFinalizedRangeForPayloads(lightClient: Lightclient): 
   };
 }
 
+/**
+ * Fetch the execution payloads of the block at `blockRoot` and its ancestors down to `minSlot`.
+ * Ancestors are fetched by parent root, so every payload is anchored to `blockRoot`.
+ */
 export async function getExecutionPayloads({
   api,
-  startSlot,
-  endSlot,
+  config,
+  blockRoot,
+  minSlot,
   logger,
 }: {
   api: ApiClient;
-  startSlot: number;
-  endSlot: number;
+  config: ChainForkConfig;
+  blockRoot: Uint8Array;
+  minSlot: number;
   logger: Logger;
 }): Promise<Map<number, ExecutionPayload>> {
-  [startSlot, endSlot] = [Math.min(startSlot, endSlot), Math.max(startSlot, endSlot)];
-  if (startSlot === endSlot) {
-    logger.debug("Fetching EL payload", {slot: startSlot});
-  } else {
-    logger.debug("Fetching EL payloads", {startSlot, endSlot});
-  }
+  logger.debug("Fetching EL payloads", {blockRoot: toHex(blockRoot), minSlot});
 
   const payloads = new Map<number, ExecutionPayload>();
+  let root = blockRoot;
 
-  let slot = endSlot;
-  let block = await fetchNearestBlock(api, slot);
-  payloads.set(block.message.slot, block.message.body.executionPayload);
-  slot = block.message.slot - 1;
+  while (true) {
+    const block = await fetchVerifiedBlock(api, config, root);
+    if (block.message.slot < minSlot) break;
 
-  while (slot >= startSlot) {
-    const previousBlock = await fetchNearestBlock(api, block.message.slot - 1);
+    payloads.set(block.message.slot, block.message.body.executionPayload);
+    if (block.message.slot <= minSlot || block.message.slot === 0) break;
 
-    if (block.message.body.executionPayload.parentHash === previousBlock.message.body.executionPayload.blockHash) {
-      payloads.set(block.message.slot, block.message.body.executionPayload);
-    }
-
-    slot = block.message.slot - 1;
-    block = previousBlock;
+    root = block.message.parentRoot;
   }
 
   return payloads;
 }
 
-export async function getExecutionPayloadForBlockNumber(
-  api: ApiClient,
-  startSlot: number,
-  blockNumber: number
-): Promise<Map<number, ExecutionPayload>> {
-  const payloads = new Map<number, ExecutionPayload>();
+/**
+ * Walk back from the block at `blockRoot` by parent root until the block with execution `blockNumber`
+ */
+export async function getExecutionPayloadForBlockNumber({
+  api,
+  config,
+  blockRoot,
+  blockNumber,
+}: {
+  api: ApiClient;
+  config: ChainForkConfig;
+  blockRoot: Uint8Array;
+  blockNumber: number;
+}): Promise<VerifiedBlock[]> {
+  const blocks: VerifiedBlock[] = [];
+  let root = blockRoot;
 
-  let block = await fetchNearestBlock(api, startSlot);
-  payloads.set(block.message.slot, block.message.body.executionPayload);
+  while (true) {
+    const block = await fetchVerifiedBlock(api, config, root);
+    blocks.push({blockRoot: root, block});
 
-  while (payloads.get(block.message.slot)?.blockNumber !== blockNumber) {
-    const previousBlock = await fetchNearestBlock(api, block.message.slot - 1);
-    block = previousBlock;
-    payloads.set(block.message.slot, block.message.body.executionPayload);
+    if (block.message.body.executionPayload.blockNumber <= blockNumber || block.message.slot === 0) break;
+
+    root = block.message.parentRoot;
   }
 
-  return payloads;
+  return blocks;
 }
 
 export async function getGenesisData(api: Pick<ApiClient, "beacon">): Promise<GenesisData> {

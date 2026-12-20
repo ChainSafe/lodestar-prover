@@ -1,54 +1,77 @@
 import {MockedObject, beforeEach, describe, expect, it, vi} from "vitest";
 import {when} from "vitest-when";
 import {ApiClient, ApiResponse, HttpStatusCode, routes} from "@lodestar/api";
+import {createChainForkConfig} from "@lodestar/config";
 import {Logger} from "@lodestar/logger";
 import {ForkName} from "@lodestar/params";
-import {ExecutionPayload, SignedBeaconBlock, capella} from "@lodestar/types";
+import {ExecutionPayload, capella, ssz} from "@lodestar/types";
 import {hash, toHex} from "@lodestar/utils";
 import {MAX_PAYLOAD_HISTORY} from "../../../src/constants.js";
 import {PayloadStore} from "../../../src/proof_provider/payload_store.js";
 
 const slotNumber = 10;
 const createHash = (input: string): Uint8Array => hash(Buffer.from(input, "utf8"));
+const config = createChainForkConfig({ALTAIR_FORK_EPOCH: 0, BELLATRIX_FORK_EPOCH: 0, CAPELLA_FORK_EPOCH: 0});
 
-const buildPayload = ({blockNumber}: {blockNumber: number}): ExecutionPayload =>
-  ({
-    blockNumber,
-    blockHash: createHash(`"block-hash-${blockNumber}`),
-    parentHash: createHash(`"parent-hash-${blockNumber}`),
-  }) as unknown as ExecutionPayload;
-
-const buildLCHeader = ({slot, blockNumber}: {slot: number; blockNumber: number}): capella.LightClientHeader =>
-  ({
-    beacon: {slot, stateRoot: createHash(`"beacon-state-root-${slot}`)},
-    execution: buildPayload({blockNumber}),
-  }) as unknown as capella.LightClientHeader;
-
-const buildBlock = ({slot, blockNumber}: {slot: number; blockNumber: number}): SignedBeaconBlock =>
-  ({
-    signature: createHash(`"beacon-block-signature-${slot}`),
-    message: {
-      slot,
-      proposerIndex: 0,
-      parentRoot: createHash(`"beacon-parent-root-${slot}`),
-      stateRoot: createHash(`"beacon-state-root-${slot}`),
-      body: {
-        executionPayload: buildPayload({blockNumber}),
-      },
-    },
-  }) as unknown as SignedBeaconBlock;
-
-const buildBlockResponse = ({
+const buildBlock = ({
   slot,
   blockNumber,
+  parentRoot,
 }: {
   slot: number;
   blockNumber: number;
-}): ApiResponse<routes.beacon.Endpoints["getBlockV2"]> => {
+  parentRoot?: Uint8Array;
+}): capella.SignedBeaconBlock => {
+  const block = ssz.capella.SignedBeaconBlock.defaultValue();
+  block.signature = createHash(`"beacon-block-signature-${slot}`);
+  block.message.slot = slot;
+  block.message.parentRoot = parentRoot ?? createHash(`"beacon-parent-root-${slot}`);
+  block.message.stateRoot = createHash(`"beacon-state-root-${slot}`);
+  const payload = block.message.body.executionPayload;
+  payload.blockNumber = blockNumber;
+  payload.blockHash = createHash(`"block-hash-${blockNumber}`);
+  payload.parentHash = createHash(`"parent-hash-${blockNumber}`);
+  return block;
+};
+
+const blockRoot = (block: capella.SignedBeaconBlock): Uint8Array => ssz.capella.BeaconBlock.hashTreeRoot(block.message);
+
+const buildPayload = ({blockNumber}: {blockNumber: number}): ExecutionPayload =>
+  buildBlock({slot: blockNumber, blockNumber}).message.body.executionPayload;
+
+const buildLCHeaderFromBlock = (block: capella.SignedBeaconBlock): capella.LightClientHeader => {
+  const {transactions, withdrawals, ...payloadHeader} = block.message.body.executionPayload;
+  return {
+    beacon: {
+      slot: block.message.slot,
+      proposerIndex: block.message.proposerIndex,
+      parentRoot: block.message.parentRoot,
+      stateRoot: block.message.stateRoot,
+      bodyRoot: ssz.capella.BeaconBlockBody.hashTreeRoot(block.message.body),
+    },
+    execution: {
+      ...payloadHeader,
+      transactionsRoot: ssz.bellatrix.Transactions.hashTreeRoot(transactions),
+      withdrawalsRoot: ssz.capella.Withdrawals.hashTreeRoot(withdrawals),
+    },
+    executionBranch: ssz.capella.LightClientHeader.fields.executionBranch.defaultValue(),
+  };
+};
+
+const buildLCHeader = ({slot, blockNumber}: {slot: number; blockNumber: number}): capella.LightClientHeader =>
+  buildLCHeaderFromBlock(buildBlock({slot, blockNumber}));
+
+const blockId = ({slot, blockNumber}: {slot: number; blockNumber: number}): string =>
+  toHex(blockRoot(buildBlock({slot, blockNumber})));
+
+const buildBlockResponse = (
+  block: capella.SignedBeaconBlock | {slot: number; blockNumber: number}
+): ApiResponse<routes.beacon.Endpoints["getBlockV2"]> => {
+  const signedBlock = "message" in block ? block : buildBlock(block);
   const response = new Response(null, {status: HttpStatusCode.OK});
   const apiResponse = new ApiResponse<routes.beacon.Endpoints["getBlockV2"]>({} as any, null, response);
-  apiResponse.value = () => buildBlock({slot, blockNumber});
-  apiResponse.meta = () => ({version: ForkName.altair, executionOptimistic: true, finalized: false});
+  apiResponse.value = () => signedBlock;
+  apiResponse.meta = () => ({version: ForkName.capella, executionOptimistic: true, finalized: false});
   return apiResponse;
 };
 
@@ -60,7 +83,7 @@ describe("proof_provider/payload_store", () => {
   beforeEach(() => {
     api = {beacon: {getBlockV2: vi.fn()}} as unknown as ApiClient & {beacon: MockedObject<ApiClient["beacon"]>};
     logger = console as unknown as Logger;
-    store = new PayloadStore({api, logger});
+    store = new PayloadStore({api, config, logger});
   });
 
   describe("finalized", () => {
@@ -183,28 +206,34 @@ describe("proof_provider/payload_store", () => {
       });
 
       it("should fetch the finalized payload from API if payload root not exists", async () => {
-        const blockNumber = 10;
         // It should be less than the finalized block to considered as finalized
-        const unavailableBlockNumber = 9;
-        const availablePayload = buildPayload({blockNumber});
-        const unavailablePayload = buildPayload({blockNumber: unavailableBlockNumber});
+        const unavailableBlock = buildBlock({slot: 9, blockNumber: 9});
+        const availableBlock = buildBlock({slot: 10, blockNumber: 10, parentRoot: blockRoot(unavailableBlock)});
 
         when(api.beacon.getBlockV2)
-          .calledWith({blockId: blockNumber})
-          .thenResolve(buildBlockResponse({blockNumber, slot: blockNumber}));
+          .calledWith({blockId: toHex(blockRoot(availableBlock))})
+          .thenResolve(buildBlockResponse(availableBlock));
 
         when(api.beacon.getBlockV2)
-          .calledWith({blockId: unavailableBlockNumber})
-          .thenResolve(buildBlockResponse({blockNumber: unavailableBlockNumber, slot: unavailableBlockNumber}));
+          .calledWith({blockId: toHex(blockRoot(unavailableBlock))})
+          .thenResolve(buildBlockResponse(unavailableBlock));
 
-        store.set(availablePayload, slotNumber, true);
+        store.set(availableBlock.message.body.executionPayload, slotNumber, true, toHex(blockRoot(availableBlock)));
 
-        const result = await store.get(unavailablePayload.blockNumber);
+        const result = await store.get(unavailableBlock.message.body.executionPayload.blockNumber);
 
+        // Ancestors are fetched by parent root starting from the verified finalized block
         expect(api.beacon.getBlockV2).toHaveBeenCalledTimes(2);
-        expect(api.beacon.getBlockV2).toHaveBeenCalledWith({blockId: blockNumber});
-        expect(api.beacon.getBlockV2).toHaveBeenCalledWith({blockId: unavailableBlockNumber});
-        expect(result).toEqual(unavailablePayload);
+        expect(api.beacon.getBlockV2).toHaveBeenCalledWith({blockId: toHex(blockRoot(availableBlock))});
+        expect(api.beacon.getBlockV2).toHaveBeenCalledWith({blockId: toHex(blockRoot(unavailableBlock))});
+        expect(result).toEqual(unavailableBlock.message.body.executionPayload);
+      });
+
+      it("should not fetch the finalized payload without a verified finalized block root", async () => {
+        store.set(buildPayload({blockNumber: 10}), slotNumber, true);
+
+        await expect(store.get(9)).resolves.toBeUndefined();
+        expect(api.beacon.getBlockV2).not.toHaveBeenCalled();
       });
     });
   });
@@ -245,7 +274,7 @@ describe("proof_provider/payload_store", () => {
         await store.processLCHeader(header, true);
 
         expect(api.beacon.getBlockV2).toHaveBeenCalledOnce();
-        expect(api.beacon.getBlockV2).toHaveBeenCalledWith({blockId: 20});
+        expect(api.beacon.getBlockV2).toHaveBeenCalledWith({blockId: blockId({slot, blockNumber})});
         expect(store.finalized).toEqual(executionPayload);
       });
 
@@ -278,7 +307,7 @@ describe("proof_provider/payload_store", () => {
       await store.processLCHeader(header);
 
       expect(api.beacon.getBlockV2).toHaveBeenCalledOnce();
-      expect(api.beacon.getBlockV2).toHaveBeenCalledWith({blockId: 20});
+      expect(api.beacon.getBlockV2).toHaveBeenCalledWith({blockId: blockId({slot, blockNumber})});
     });
 
     it("should not fetch existing payload for lightclient header", async () => {
@@ -294,7 +323,7 @@ describe("proof_provider/payload_store", () => {
 
       // The network fetch should be done once
       expect(api.beacon.getBlockV2).toHaveBeenCalledOnce();
-      expect(api.beacon.getBlockV2).toHaveBeenCalledWith({blockId: 20});
+      expect(api.beacon.getBlockV2).toHaveBeenCalledWith({blockId: blockId({slot, blockNumber})});
     });
 
     it("should prune the existing payloads", async () => {
@@ -377,7 +406,7 @@ describe("proof_provider/payload_store", () => {
 
       for (let i = 1; i <= numberOfPayloads; i++) {
         when(api.beacon.getBlockV2)
-          .calledWith({blockId: i})
+          .calledWith({blockId: blockId({blockNumber: 500 + i, slot: i})})
           .thenResolve(buildBlockResponse({blockNumber: 500 + i, slot: i}));
 
         await store.processLCHeader(buildLCHeader({blockNumber: 500 + i, slot: i}), false);
