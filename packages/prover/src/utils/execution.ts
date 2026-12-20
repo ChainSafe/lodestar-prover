@@ -1,5 +1,6 @@
 import {Common, CustomChain, Hardfork} from "@ethereumjs/common";
-import {ELApiParams, ELApiReturn, ELTransaction} from "../types.js";
+import {KECCAK256_NULL_S, KECCAK256_RLP_S} from "@ethereumjs/util";
+import {ELApiParams, ELApiReturn, ELProof, ELTransaction} from "../types.js";
 import {isValidResponse} from "./json_rpc.js";
 import {ELRpcProvider} from "./rpc_provider.js";
 import {isBlockNumber, isPresent} from "./validation.js";
@@ -27,7 +28,22 @@ export async function getELProof(
   if (!isValidResponse(proof)) {
     throw new Error(`Can not find proof for address=${args[0]}`);
   }
-  return proof.result;
+  return normalizeELProof(proof.result);
+}
+
+const ZERO_HASH = `0x${"00".repeat(32)}`;
+
+/**
+ * Some execution clients return zero hashes as code hash and storage hash of accounts that do not exist.
+ * Use the hashes of empty code and empty storage instead, the account proof still has to show the account
+ * does not exist for the proof to be valid.
+ */
+export function normalizeELProof(proof: ELProof): ELProof {
+  return {
+    ...proof,
+    codeHash: proof.codeHash === ZERO_HASH ? `0x${KECCAK256_NULL_S}` : proof.codeHash,
+    storageHash: proof.storageHash === ZERO_HASH ? `0x${KECCAK256_RLP_S}` : proof.storageHash,
+  };
 }
 
 export async function getELBlock(

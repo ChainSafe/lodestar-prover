@@ -1,7 +1,7 @@
 import {ELVerifiedRequestHandler} from "../interfaces.js";
 import {ELApiParams, ELApiReturn} from "../types.js";
 import {bufferToHex} from "../utils/conversion.js";
-import {createVM, executeVMCall, getVMWithState} from "../utils/evm.js";
+import {executeVMCall, runWithVerifiedState} from "../utils/evm.js";
 import {
   getErrorResponseForRequestWithFailedVerification,
   getResponseForRequest,
@@ -21,21 +21,13 @@ export const eth_call: ELVerifiedRequestHandler<ELApiParams["eth_call"], ELApiRe
   const executionPayload = await proofProvider.getExecutionPayload(block ?? "latest");
 
   try {
-    // TODO: Optimize the creation of the evm
-    const vm = await createVM({proofProvider});
-    const vmWithState = await getVMWithState({
+    const result = await runWithVerifiedState({
+      proofProvider,
       rpc,
       executionPayload,
       tx,
-      vm,
       logger,
-    });
-    const result = await executeVMCall({
-      vm: vmWithState,
-      tx,
-      rpc,
-      executionPayload,
-      network: proofProvider.network,
+      fn: (vm) => executeVMCall({vm, tx, executionPayload, network: proofProvider.network}),
     });
 
     return getResponseForRequest(payload, bufferToHex(result.returnValue));

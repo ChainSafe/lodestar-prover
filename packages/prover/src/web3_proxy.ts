@@ -1,3 +1,4 @@
+import {randomBytes} from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import url from "node:url";
@@ -20,8 +21,10 @@ export type VerifiedProxyOptions = Exclude<VerifiedExecutionInitOptions<false>, 
 function createHttpHandler({
   info,
   signal,
+  path,
 }: {
   signal: AbortSignal;
+  path: string;
   info: () => {port: number; host: string; timeout: number} | string;
 }): ELRequestHandler {
   return function handler(payload: JsonRpcRequestOrBatch): Promise<JsonRpcResponseOrBatch | undefined> {
@@ -34,7 +37,7 @@ function createHttpHandler({
       const req = http.request(
         {
           method: "POST",
-          path: "/proxy",
+          path,
           port: serverInfo.port,
           host: serverInfo.host,
           timeout: serverInfo.timeout,
@@ -85,10 +88,15 @@ export function createVerifiedExecutionProxy(opts: VerifiedProxyOptions): {
     changeOrigin: true,
   });
 
+  // Requests on this path are forwarded to the execution node without verification,
+  // it is only used by the prover itself and must not be guessable by other clients
+  const forwardPath = `/proxy/${randomBytes(16).toString("hex")}`;
+
   let proxyServerListeningAddress: {host: string; port: number} | undefined;
   const rpc = new ELRpcProvider(
     createHttpHandler({
       signal,
+      path: forwardPath,
       info: () => {
         if (!proxyServerListeningAddress) {
           return "Proxy server not listening";
@@ -106,7 +114,7 @@ export function createVerifiedExecutionProxy(opts: VerifiedProxyOptions): {
 
   logger.info("Creating http server");
   const proxyServer = http.createServer(function proxyRequestHandler(req, res) {
-    if (req.url === "/proxy") {
+    if (req.url === forwardPath) {
       logger.debug("Forwarding request to execution layer");
       proxy.web(req, res);
       return;
@@ -162,9 +170,10 @@ export function createVerifiedExecutionProxy(opts: VerifiedProxyOptions): {
     });
   });
 
-  proxyServer.on("upgrade", function proxyRequestUpgrade(req, socket, head) {
-    logger.debug("Upgrading the ws connection");
-    proxy.ws(req, socket, head);
+  proxyServer.on("upgrade", function proxyRequestUpgrade(_req, socket) {
+    // Requests over a WebSocket connection would reach the execution node without verification
+    logger.warn("Rejecting WebSocket connection, only HTTP requests can be verified");
+    socket.end("HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
   });
 
   signal.addEventListener("abort", () => {

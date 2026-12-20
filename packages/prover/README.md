@@ -136,6 +136,7 @@ If your project is using some provider type which is not among above list, you h
 ## Non-supported features
 
 - Currently does not support batch requests.
+- The proxy does not accept WebSocket connections, requests must be sent over HTTP to be verified.
 
 ## Warnings
 

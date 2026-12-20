@@ -5,11 +5,12 @@ import {Lightclient, LightclientEvent, RunStatusCode} from "@lodestar/light-clie
 import {LightClientRestTransport} from "@lodestar/light-client/transport";
 import {ForkName, isForkPostCapella} from "@lodestar/params";
 import {ExecutionPayload, LightClientHeader} from "@lodestar/types";
-import {Logger} from "@lodestar/utils";
+import {Logger, toHex} from "@lodestar/utils";
 import {LCTransport, RootProviderInitOptions} from "../interfaces.js";
 import {assertLightClient} from "../utils/assertion.js";
 import {
-  fetchBlock,
+  fetchVerifiedBlock,
+  getBeaconBlockRoot,
   getExecutionPayloads,
   getGenesisData,
   getSyncCheckpoint,
@@ -37,7 +38,7 @@ export class ProofProvider {
   lightClient?: Lightclient;
 
   constructor(readonly opts: RootProviderOptions) {
-    this.store = new PayloadStore({api: opts.api, logger: opts.logger});
+    this.store = new PayloadStore({api: opts.api, config: opts.config, logger: opts.logger});
     this.logger = opts.logger;
     this.config = opts.config;
     this.api = opts.api;
@@ -106,11 +107,13 @@ export class ProofProvider {
 
     // Load the payloads from the CL
     this.logger.info("Building EL payload history");
-    const {start, end} = await getUnFinalizedRangeForPayloads(this.lightClient);
+    // Payloads are fetched from the light client head backwards by parent root
+    const {end} = await getUnFinalizedRangeForPayloads(this.lightClient);
     const payloads = await getExecutionPayloads({
       api: this.opts.api,
-      startSlot: start,
-      endSlot: end,
+      config: this.config,
+      blockRoot: getBeaconBlockRoot(this.lightClient.getHead()),
+      minSlot: end,
       logger: this.logger,
     });
     for (const [slot, payload] of payloads.entries()) {
@@ -118,13 +121,15 @@ export class ProofProvider {
     }
 
     // Load the finalized payload from the CL
-    const finalizedSlot = this.lightClient.getFinalized().beacon.slot;
+    const finalizedHeader = this.lightClient.getFinalized();
+    const finalizedSlot = finalizedHeader.beacon.slot;
+    const finalizedRoot = getBeaconBlockRoot(finalizedHeader);
     this.logger.debug("Getting finalized slot from lightclient", {finalizedSlot});
-    const block = await fetchBlock(this.opts.api, finalizedSlot);
-    if (block) {
-      this.store.set(block.message.body.executionPayload, finalizedSlot, true);
-    } else {
-      this.logger.error("Failed to fetch finalized block", finalizedSlot);
+    try {
+      const block = await fetchVerifiedBlock(this.opts.api, this.config, finalizedRoot);
+      this.store.set(block.message.body.executionPayload, finalizedSlot, true, toHex(finalizedRoot));
+    } catch (e) {
+      this.logger.error("Failed to fetch finalized block", {finalizedSlot}, e as Error);
     }
 
     this.logger.info("Proof provider ready");
