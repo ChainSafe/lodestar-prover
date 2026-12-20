@@ -130,6 +130,12 @@ export interface ELBlock {
   readonly transactionsRoot: string;
   readonly withdrawals?: ELWithdrawal[];
   readonly withdrawalsRoot?: string;
+  readonly blobGasUsed?: string;
+  readonly excessBlobGas?: string;
+  readonly parentBeaconBlockRoot?: string;
+  readonly requestsHash?: string;
+  readonly blockAccessListHash?: string;
+  readonly slotNumber?: string;
 }
 
 export interface ELAccessList {
