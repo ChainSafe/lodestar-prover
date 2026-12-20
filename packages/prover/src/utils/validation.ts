@@ -1,13 +1,13 @@
 import {Block} from "@ethereumjs/block";
 import {RLP} from "@ethereumjs/rlp";
 import {Trie} from "@ethereumjs/trie";
-import {Account, KECCAK256_NULL_S} from "@ethereumjs/util";
+import {Account, KECCAK256_NULL_S, KECCAK256_RLP_S} from "@ethereumjs/util";
 import {keccak256} from "ethereum-cryptography/keccak.js";
 import {ChainForkConfig} from "@lodestar/config";
 import {Bytes32, ExecutionPayload} from "@lodestar/types";
 import {Logger} from "@lodestar/utils";
 import {ELBlock, ELProof, ELStorageProof, HexString} from "../types.js";
-import {blockDataFromELBlock, bufferToHex, hexToBuffer, padLeft} from "./conversion.js";
+import {blockDataFromELBlock, bufferToHex, hexToBigInt, hexToBuffer, padLeft} from "./conversion.js";
 import {getChainCommon} from "./execution.js";
 
 const emptyAccountSerialize = new Account().serialize();
@@ -68,8 +68,25 @@ export async function isValidStorageKeys({
 }): Promise<boolean> {
   const trie = await Trie.create();
 
+  // Every returned entry must be the proof of the requested key at the same index,
+  // otherwise unproven entries could be used as storage values
+  if (proof.storageProof.length !== storageKeys.length) return false;
+
+  // All values of an empty storage trie are zero, execution clients return an empty proof for them
+  const isEmptyStorage = proof.storageHash === `0x${KECCAK256_RLP_S}`;
+
   for (let i = 0; i < storageKeys.length; i++) {
     const sp = proof.storageProof[i];
+    if (
+      !padLeft(hexToBuffer(sp.key), storageKeyLength).equals(padLeft(hexToBuffer(storageKeys[i]), storageKeyLength))
+    ) {
+      return false;
+    }
+    if (isEmptyStorage) {
+      if (sp.value !== "0x" && hexToBigInt(sp.value) !== BigInt(0)) return false;
+      continue;
+    }
+
     const key = keccak256(padLeft(hexToBuffer(storageKeys[i]), storageKeyLength));
     try {
       const expectedStorageRLP = await trie.verifyProof(

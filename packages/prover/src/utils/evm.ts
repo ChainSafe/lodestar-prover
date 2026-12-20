@@ -19,7 +19,7 @@ import {
   numberToHex,
   padLeft,
 } from "./conversion.js";
-import {getChainCommon, getTxType} from "./execution.js";
+import {getChainCommon, getTxType, normalizeELProof} from "./execution.js";
 import {isValidResponse} from "./json_rpc.js";
 import {ELRpcProvider} from "./rpc_provider.js";
 import {isNullish, isValidAccount, isValidCodeHash, isValidStorageKeys} from "./validation.js";
@@ -41,20 +41,19 @@ export async function createVM({proofProvider}: {proofProvider: ProofProvider}):
   return vm;
 }
 
-export async function getVMWithState({
+/** Storage keys to prove per account address */
+export type StateKeys = Record<string, string[]>;
+
+export async function getAccessListState({
   rpc,
   executionPayload,
   tx,
-  vm,
-  logger,
 }: {
   rpc: ELRpcProvider;
-  vm: VM;
   executionPayload: ExecutionPayload;
   tx: ELTransaction;
-  logger: Logger;
-}): Promise<VM> {
-  const {stateRoot, blockHash, gasLimit} = executionPayload;
+}): Promise<StateKeys> {
+  const {blockHash, gasLimit} = executionPayload;
   const blockHashHex = bufferToHex(blockHash);
 
   // If tx does not have a from address then it must be initiated via zero address
@@ -76,20 +75,45 @@ export async function getVMWithState({
     throw new Error(`Invalid response from RPC. method: eth_createAccessList, params: ${JSON.stringify(tx)}`);
   }
 
-  const storageKeysMap: Record<string, string[]> = {};
+  // Addresses are normalized, the same account must be loaded into the VM once
+  const storageKeysMap: StateKeys = {};
+  const addState = (address: string, storageKeys: string[]): void => {
+    const key = address.toLowerCase();
+    storageKeysMap[key] = [...new Set([...(storageKeysMap[key] ?? []), ...storageKeys])];
+  };
+
   for (const {address, storageKeys} of response.result.accessList) {
-    storageKeysMap[address] = storageKeys;
+    addState(address, storageKeys);
   }
 
-  // If from address is not present then we have to fetch it for all keys
-  if (isNullish(storageKeysMap[from])) {
-    storageKeysMap[from] = [];
+  // From and to accounts are always loaded
+  addState(from, []);
+  if (to) {
+    addState(to, []);
   }
 
-  // If to address is not present then we have to fetch it with for all keys
-  if (to && isNullish(storageKeysMap[to])) {
-    storageKeysMap[to] = [];
-  }
+  return storageKeysMap;
+}
+
+export async function getVMWithState({
+  rpc,
+  executionPayload,
+  tx,
+  vm,
+  logger,
+  state,
+}: {
+  rpc: ELRpcProvider;
+  vm: VM;
+  executionPayload: ExecutionPayload;
+  tx: ELTransaction;
+  logger: Logger;
+  /** State to prove, defaults to the access list of the transaction */
+  state?: StateKeys;
+}): Promise<VM> {
+  const {stateRoot, blockHash} = executionPayload;
+  const blockHashHex = bufferToHex(blockHash);
+  const storageKeysMap = state ?? (await getAccessListState({rpc, executionPayload, tx}));
 
   const batchRequests = [];
   for (const [address, storageKeys] of Object.entries(storageKeysMap)) {
@@ -118,7 +142,7 @@ export async function getVMWithState({
     const addressHex = proofResponse.request.params[0] as string;
     if (!isNullish(vmState[addressHex])) continue;
 
-    const proof = proofResponse.response.result as ELProof;
+    const proof = normalizeELProof(proofResponse.response.result as ELProof);
     const storageKeys = proofResponse.request.params[1] as string[];
     const code = codeResponse.response.result as string;
 
@@ -135,10 +159,126 @@ export async function getVMWithState({
     vmState[addressHex] = {code, proof};
   }
 
-  return updateVMWithState({vm, state: vmState, logger});
+  await updateVMWithState({vm, state: vmState, logger});
+  restrictVMToProvenState(vm, vmState);
+  return vm;
 }
 
-type VMState = Record<string, {code: string; proof: ELProof}>;
+/**
+ * Thrown by the VM when it reads an account or storage slot that was not proven
+ */
+export class UnverifiedStateError extends Error {
+  constructor(
+    readonly address: string,
+    readonly storageKey?: string
+  ) {
+    super(
+      storageKey === undefined
+        ? `Account ${address} is not verified`
+        : `Storage ${storageKey} of account ${address} is not verified`
+    );
+  }
+}
+
+/** Upper bound of executions, each execution proves the state the previous one read but was not proven */
+const MAX_VM_EXECUTIONS = 16;
+
+/**
+ * Run `fn` in a VM which only reads state proven against the verified execution payload.
+ * The access list from the execution RPC is used to prefetch state, state that is read but not
+ * part of it is proven before the execution is repeated.
+ */
+export async function runWithVerifiedState<T>({
+  proofProvider,
+  rpc,
+  executionPayload,
+  tx,
+  logger,
+  fn,
+}: {
+  proofProvider: ProofProvider;
+  rpc: ELRpcProvider;
+  executionPayload: ExecutionPayload;
+  tx: ELTransaction;
+  logger: Logger;
+  fn: (vm: VM) => Promise<T>;
+}): Promise<T> {
+  const state = await getAccessListState({rpc, executionPayload, tx});
+
+  for (let execution = 1; ; execution++) {
+    const vm = await createVM({proofProvider});
+    await getVMWithState({rpc, executionPayload, tx, vm, logger, state});
+
+    try {
+      return await fn(vm);
+    } catch (e) {
+      if (!(e instanceof UnverifiedStateError) || execution >= MAX_VM_EXECUTIONS) throw e;
+
+      logger.debug("Proving state not included in the access list", {address: e.address, storageKey: e.storageKey});
+      state[e.address] = [...(state[e.address] ?? []), ...(e.storageKey === undefined ? [] : [e.storageKey])];
+    }
+  }
+}
+
+/**
+ * Make the VM fail on reads of accounts or storage that were not proven against the verified state root.
+ * The execution RPC decides which state is proven (eth_createAccessList), anything it leaves out would
+ * otherwise read as empty. State written during execution can be read back.
+ */
+const verifiedAccountsByVM = new WeakMap<VM, Set<string>>();
+
+export function restrictVMToProvenState(vm: VM, state: VMState): void {
+  const stateManager = vm.stateManager;
+  const accounts = new Set<string>();
+  const slots = new Set<string>();
+  verifiedAccountsByVM.set(vm, accounts);
+  const slotId = (address: Address, key: Uint8Array): string =>
+    `${address.toString()}:${bufferToHex(padLeft(key, 32))}`;
+
+  for (const [addressHex, {proof}] of Object.entries(state)) {
+    const address = Address.fromString(addressHex);
+    accounts.add(address.toString());
+    for (const {key} of proof.storageProof) {
+      slots.add(slotId(address, hexToBuffer(key)));
+    }
+  }
+
+  const assertAccount = (address: Address): void => {
+    if (!accounts.has(address.toString())) {
+      throw new UnverifiedStateError(address.toString());
+    }
+  };
+
+  const getAccount = stateManager.getAccount.bind(stateManager);
+  const accountExists = stateManager.accountExists.bind(stateManager);
+  const putAccount = stateManager.putAccount.bind(stateManager);
+  const getContractStorage = stateManager.getContractStorage.bind(stateManager);
+  const putContractStorage = stateManager.putContractStorage.bind(stateManager);
+
+  stateManager.getAccount = async (address) => {
+    assertAccount(address);
+    return getAccount(address);
+  };
+  stateManager.accountExists = async (address) => {
+    assertAccount(address);
+    return accountExists(address);
+  };
+  stateManager.putAccount = async (address, account) => {
+    accounts.add(address.toString());
+    return putAccount(address, account);
+  };
+  stateManager.getContractStorage = async (address, key) => {
+    if (!slots.has(slotId(address, key))) {
+      throw new UnverifiedStateError(address.toString(), bufferToHex(padLeft(key, 32)));
+    }
+    return getContractStorage(address, key);
+  };
+  stateManager.putContractStorage = async (address, key, value) => {
+    slots.add(slotId(address, key));
+    return putContractStorage(address, key, value);
+  };
+}
+export type VMState = Record<string, {code: string; proof: ELProof}>;
 export async function updateVMWithState({vm, state}: {logger: Logger; state: VMState; vm: VM}): Promise<VM> {
   await vm.stateManager.checkpoint();
   for (const [addressHex, {proof, code}] of Object.entries(state)) {
@@ -230,6 +370,15 @@ export async function executeVMTx({
   }
 
   const txObject = TransactionFactory.fromTxData(txData, {common: getChainCommon(network), freeze: false});
+
+  // The VM credits the transaction fee to the fee recipient after the execution, which reads its account.
+  // Its state does not affect the result, reads of it during the execution still need a proof.
+  const runCall = vm.evm.runCall.bind(vm.evm);
+  vm.evm.runCall = async (opts) => {
+    const result = await runCall(opts);
+    verifiedAccountsByVM.get(vm)?.add(new Address(Buffer.from(executionPayload.feeRecipient)).toString());
+    return result;
+  };
 
   // Override to avoid tx signature verification
   txObject.getSenderAddress = () => (tx.from ? Address.fromString(tx.from) : Address.zero());
